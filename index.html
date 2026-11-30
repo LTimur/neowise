@@ -9,6 +9,8 @@
     textarea { box-sizing: border-box; display: block; width: 100%; margin: .5rem 0; padding: .5rem; font: inherit; }
     button { padding: .4rem .8rem; font: inherit; }
     pre { white-space: pre-wrap; }
+    .notice { padding: .5rem .75rem; border-left: 4px solid #b45309; background: #fef3c7; color: #1f2937; }
+    .notice[hidden], #ready[hidden] { display: none; }
   </style>
 </head>
 <body>
@@ -18,18 +20,80 @@
     <textarea id="message" rows="4"></textarea>
     <button type="submit">Разобрать заявку</button>
   </form>
-  <pre id="result" aria-live="polite"></pre>
+  <div id="result" aria-live="polite">
+    <p id="notice" class="notice" role="status" hidden></p>
+    <section id="ready" hidden>
+      <p><strong>Тема:</strong> <span id="topic"></span></p>
+      <p><strong>Черновик ответа:</strong></p>
+      <pre id="draft"></pre>
+    </section>
+  </div>
   <script type="module">
+    const TOPIC_LABELS = { delivery: "Доставка", pricing: "Цена", other: "Другое" };
     const form = document.querySelector("form");
-    const result = document.querySelector("#result");
+    const message = document.querySelector("#message");
+    const notice = document.querySelector("#notice");
+    const ready = document.querySelector("#ready");
+    const topic = document.querySelector("#topic");
+    const draft = document.querySelector("#draft");
+    let currentRequest = null;
+
+    // Очищает прошлый результат, чтобы менеджер не принял старый черновик за новый.
+    function reset() {
+      notice.hidden = true;
+      notice.textContent = "";
+      ready.hidden = true;
+      topic.textContent = "";
+      draft.textContent = "";
+    }
+
+    function showNotice(text) {
+      reset();
+      notice.textContent = text;
+      notice.hidden = false;
+    }
+
+    function showReady(result) {
+      reset();
+      topic.textContent = TOPIC_LABELS[result.topic] ?? result.topic;
+      draft.textContent = result.draft;
+      ready.hidden = false;
+    }
+
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const reply = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: document.querySelector("#message").value }),
-      });
-      result.textContent = JSON.stringify(await reply.json(), null, 2);
+      // Отменяем прошлый запрос: поздний ответ на него не должен перезаписать свежий результат.
+      currentRequest?.abort();
+      reset();
+      if (message.value.trim() === "") {
+        showNotice("Введите текст заявки.");
+        return;
+      }
+      const controller = new AbortController();
+      currentRequest = controller;
+      try {
+        const reply = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: message.value }),
+          signal: controller.signal,
+        });
+        const result = await reply.json();
+        if (controller !== currentRequest) return;
+        if (reply.status === 400 || result.status === "invalid_input") {
+          showNotice("Введите текст заявки.");
+        } else if (reply.ok && result.status === "ready") {
+          showReady(result);
+        } else if (reply.ok && result.status === "manual_review") {
+          showNotice("ИИ не смог разобрать заявку. Разберите её вручную.");
+        } else {
+          showNotice("Не удалось получить ответ. Разберите заявку вручную и повторите позже.");
+        }
+      } catch (error) {
+        if (error.name === "AbortError") return;
+        if (controller !== currentRequest) return;
+        showNotice("Нет связи с сервером. Разберите заявку вручную.");
+      }
     });
   </script>
 </body>
